@@ -6,6 +6,7 @@ assert(current_os == "mac" && current_cpu == "x64",
 
 shared_library("catalina_cxx") {
   sources = [ "iostream_compat.cpp" ]
+  deps = [ "//libcxx:atomic" ]
 
   # C++20 changes the str() overload set; retain the ABI used by the binary.
   cflags_cc = [ "-std=c++17" ]

@@ -33,6 +33,18 @@ Whenever Clang changes, publish `clang-mac-runtime-library` with the same locato
 The script extracts seven runtime libraries from `fuchsia/third_party/clang/mac-arm64`
 and publishes them under `lib/darwin/` for Apple targets on both build hosts.
 
+When Clang changes, copy [atomic.cpp](../libcxx/src/atomic.cpp) and
+[LICENSE.TXT](../libcxx/LICENSE.TXT) unchanged from the same LLVM revision.
+Update the revision in [libcxx/BUILD.gn](../libcxx/BUILD.gn) and the upstream
+link in the [Claude Code notes](../claude-catalina/README.md). Check the ABI
+annotation macros against the pinned macOS SDK before rebuilding `catalina_cxx`.
+
+```sh
+libcxx="https://raw.githubusercontent.com/llvm/llvm-project/${clang#git_revision:}/libcxx"
+curl -fsSL "$libcxx/src/atomic.cpp" -o libcxx/src/atomic.cpp
+curl -fsSL "$libcxx/LICENSE.TXT" -o libcxx/LICENSE.TXT
+```
+
 On a Clang upgrade, check the bundled `ld64.lld` source for LLVM commit
 `788ea1105438bd866752d7758f4c305d4675e0cc` or an equivalent backport.
 Once confirmed, add `-faddrsig` to `cflags` and `-Wl,--icf=safe` alongside
