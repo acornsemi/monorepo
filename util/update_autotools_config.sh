@@ -1,10 +1,10 @@
 #!/bin/sh
-# Generate configuration for the five Apple targets and Linux x64 on either host.
-# Usage: ./util/update_autotools_config.sh {c-ares|ngtcp2|icu|all} [--check]
+# Generate configuration for each dependency's supported targets on either host.
+# Usage: ./util/update_autotools_config.sh {c-ares|ngtcp2|icu|inetutils|all} [--check]
 set -eu
 
 usage() {
-    printf 'Usage: ./util/update_autotools_config.sh {c-ares|ngtcp2|icu|all} [--check]\n'
+    printf 'Usage: ./util/update_autotools_config.sh {c-ares|ngtcp2|icu|inetutils|all} [--check]\n'
 }
 
 fail() {
@@ -19,8 +19,8 @@ fi
 [ "$#" -ge 1 ] && [ "$#" -le 2 ] || fail "expected a project and optional --check; see --help"
 REQUESTED_PROJECT="$1"
 case "$REQUESTED_PROJECT" in
-    c-ares|ngtcp2|icu) PROJECTS="$REQUESTED_PROJECT" ;;
-    all) PROJECTS='ngtcp2 c-ares icu' ;;
+    c-ares|ngtcp2|icu|inetutils) PROJECTS="$REQUESTED_PROJECT" ;;
+    all) PROJECTS='ngtcp2 c-ares icu inetutils' ;;
     *) fail "unknown project: $REQUESTED_PROJECT" ;;
 esac
 CHECK=0
@@ -50,8 +50,7 @@ ios_sim_arm64|arm64-apple-ios15.0-simulator|iPhoneSimulator.sdk
 ios_sim_x64|x86_64-apple-ios15.0-simulator|iPhoneSimulator.sdk
 linux_x64|x86_64-unknown-linux-gnu|linux-amd64-sysroot
 TARGETS
-APPLE_NAMES=$(awk -F '|' '$2 ~ /-apple-/ { print $1 }' "$state/targets")
-TARGET_NAMES=$(cut -d '|' -f 1 "$state/targets")
+awk '/^(mac|linux)_/' "$state/targets" > "$state/desktop-targets"
 HOST_OS=$(uname -s)
 HOST_CPU=$(uname -m)
 case "$HOST_OS/$HOST_CPU" in
@@ -59,18 +58,11 @@ case "$HOST_OS/$HOST_CPU" in
     Linux/x86_64) native_name=linux_x64 ;;
     *) fail "unsupported host $HOST_OS/$HOST_CPU (expected x86_64 macOS or Linux)" ;;
 esac
-while IFS='|' read -r name triple sdk; do
-    if [ "$name" = "$native_name" ]; then
-        native_triple=$triple
-        native_sdk=$sdk
-    fi
-    [ -d "build/sdk/$sdk" ] || fail "missing build/sdk/$sdk; see README.md"
-done < "$state/targets"
 for tool in clang clang++ ld64.lld ld.lld llvm-ar llvm-ranlib llvm-nm llvm-strip; do
     [ -x "$CLANG_BIN/$tool" ] || fail "missing tool/clang/bin/$tool; sync artifacts.lock as described in README.md"
 done
 case "$REQUESTED_PROJECT" in
-    icu|all) [ -x /usr/bin/make ] || fail "ICU requires GNU make; see README.md" ;;
+    icu|inetutils|all) [ -x /usr/bin/make ] || fail "ICU and Inetutils require GNU make; see README.md" ;;
 esac
 
 # Do not inherit SDKROOT, flags, CONFIG_SITE or cached probes from the shell.
@@ -115,12 +107,18 @@ configure_target() (
     else
         set -- --no-create "$@"
     fi
+    build=$BUILD_TRIPLE
+    if [ "$PROJECT" = inetutils ] && [ "$host" = "$build" ]; then
+        # Force the same cross-compilation probes even on a native build host.
+        # Change only the vendor field, never the compiler's target triple.
+        build="${build%%-*}-build-${build#*-*-}"
+    fi
     set -- /bin/sh "$REPO_ROOT/$CONFIGURE_SCRIPT" --cache-file=/dev/null \
-        "--host=$host" "--build=$BUILD_TRIPLE" "$@"
+        "--host=$host" "--build=$build" "$@"
     # On a case-insensitive volume Clang's endian.h wrapper can include the
     # iOS SDK's Endian.h. Use the SDK's sys/endian.h for every Apple target.
     case "$PROJECT/$sdk" in
-        ngtcp2/*.sdk) set -- ac_cv_header_endian_h=no "$@" ;;
+        ngtcp2/*.sdk|inetutils/*.sdk) set -- ac_cv_header_endian_h=no "$@" ;;
     esac
     mkdir -p "$work"
     printf 'Configuring %s / %s...\n' "$PROJECT" "$name"
@@ -137,7 +135,14 @@ configure_target() (
     for header in $CONFIG_HEADERS; do
         [ -s "$header" ] || fail "configure did not generate $work/$header"
     done
-    if [ "$PROJECT" = c-ares ]; then
+    if [ "$PROJECT" = inetutils ]; then
+        grep -Fqx 'checking whether we are cross compiling... yes' configure.log ||
+            fail "$name: native Inetutils probes would depend on the build machine"
+        # configure tests individual declarations. The client requires the header.
+        printf '%s\n' '#include <sys/types.h>' '#include <arpa/telnet.h>' |
+            clean_env "$CLANG_BIN/clang" $platform_flags -fsyntax-only -x c - >>configure.log 2>&1 ||
+            fail "$name: Telnet requires <arpa/telnet.h>; see $work/configure.log"
+    elif [ "$PROJECT" = c-ares ]; then
         for macro in CARES_THREADS CARES_SYMBOL_HIDING; do
             awk -v macro="$macro" '
                 $1 == "#define" && $2 == macro && $3 == "1" { found = 1 }
@@ -188,7 +193,16 @@ group_cares_config() (
 for PROJECT in $PROJECTS; do
     CONFIG_DIR="$PROJECT/gn/config"
     CONFIGURE_SCRIPT="$PROJECT/configure"
+    targets="$state/targets"
     case "$PROJECT" in
+        inetutils)
+            targets="$state/desktop-targets"
+            CONFIG_GUESS=inetutils/build-aux/config.guess
+            CONFIG_HEADERS='config.h confpaths.h lib/Makefile libinetutils/Makefile libtelnet/Makefile telnet/Makefile'
+            # Prevent ncurses discovery from searching the build host's /usr.
+            set -- --disable-servers --disable-clients --enable-telnet --without-idn \
+                --with-ncurses-include-dir=none --disable-dependency-tracking
+            ;;
         icu)
             CONFIGURE_SCRIPT=icu/source/configure
             CONFIG_GUESS=icu/source/config.guess
@@ -214,6 +228,16 @@ for PROJECT in $PROJECTS; do
                 --enable-cares-threads
             ;;
     esac
+    # Use the same target list for SDK checks, configure and GN generation.
+    TARGET_NAMES=$(cut -d '|' -f 1 "$targets")
+    APPLE_NAMES=$(awk -F '|' '$2 ~ /-apple-/ { print $1 }' "$targets")
+    while IFS='|' read -r name triple sdk; do
+        if [ "$name" = "$native_name" ]; then
+            native_triple=$triple
+            native_sdk=$sdk
+        fi
+        [ -d "build/sdk/$sdk" ] || fail "missing build/sdk/$sdk; see README.md"
+    done < "$targets"
     [ -f "$CONFIGURE_SCRIPT" ] && [ -f "$CONFIG_GUESS" ] || fail "missing $PROJECT configure inputs"
     BUILD_TRIPLE=$(clean_env /bin/sh "$CONFIG_GUESS")
     mkdir -p "out/$PROJECT-config"
@@ -224,10 +248,41 @@ for PROJECT in $PROJECTS; do
         clean_env /usr/bin/make -s -C "$RUN_DIR/native" config/icucross.mk config/icucross.inc
         ICU_CROSS_ROOT="$RUN_DIR/native"
     fi
+    pids=
     while IFS='|' read -r name triple sdk; do
-        configure_target "$name" "$triple" "$sdk" "$@" </dev/null
-    done < "$state/targets"
-    if [ "$PROJECT" = icu ]; then
+        if [ "$PROJECT" = inetutils ]; then
+            # Gnulib runs hundreds of probes. Each target has an independent build tree.
+            configure_target "$name" "$triple" "$sdk" "$@" </dev/null &
+            pids="$pids $!"
+        else
+            configure_target "$name" "$triple" "$sdk" "$@" </dev/null
+        fi
+    done < "$targets"
+    if [ "$PROJECT" = inetutils ]; then
+        failed=0
+        for pid in $pids; do
+            wait "$pid" || failed=1
+        done
+        [ "$failed" = 0 ] || fail "Inetutils configuration failed; see $RUN_DIR"
+        clean_env "$REPO_ROOT/util/inetutils_gn.sh" "$RUN_DIR" $TARGET_NAMES
+        # Obsolete wrappers can still shadow SDK headers via #include_next.
+        # Preserve them with the upgrade logs when refreshing in place.
+        if [ -d "$CONFIG_DIR/gnulib" ]; then
+            (cd "$CONFIG_DIR" && find gnulib -type f \( -name '*.h' -o -name sources.gni \)) \
+                > "$state/previous-gnulib"
+            while IFS= read -r file; do
+                [ ! -e "$RUN_DIR/generated/$file" ] || continue
+                [ "$CHECK" -eq 0 ] || fail "obsolete $CONFIG_DIR/$file; regenerate the Inetutils configuration"
+                mkdir -p "$RUN_DIR/previous/${file%/*}"
+                mv "$CONFIG_DIR/$file" "$RUN_DIR/previous/$file"
+                printf 'Archived obsolete %s/%s in %s/previous.\n' "$CONFIG_DIR" "$file" "$RUN_DIR"
+            done < "$state/previous-gnulib"
+        fi
+        (cd "$RUN_DIR/generated" && find . -type f | sort) > "$state/inetutils-files"
+        while IFS= read -r file; do
+            queue_output "$RUN_DIR/generated/${file#./}" "$CONFIG_DIR/${file#./}"
+        done < "$state/inetutils-files"
+    elif [ "$PROJECT" = icu ]; then
         for name in $TARGET_NAMES; do
             queue_output "$RUN_DIR/$name/config.gni" "$CONFIG_DIR/$name.gni"
             queue_output "$RUN_DIR/$name/icudata.S" "$PROJECT/gn/data/$name.S"

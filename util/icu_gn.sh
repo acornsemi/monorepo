@@ -19,28 +19,7 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/icu-gn.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' 0
 trap 'exit 1' HUP INT TERM
 
-# Share GN string escaping between the source lists and data archive path.
-gn_quote='
-    function quote(value,    i, c, out) {
-        out = "\""
-        for (i = 1; i <= length(value); i++) {
-            c = substr(value, i, 1)
-            if (c == "\\" || c == "\"" || c == "$") c = "\\" c
-            else if (c == "\t") c = "\\t"
-            else if (c == "\r") c = "\\r"
-            else if (c == "\n") c = "\\n"
-            out = out c
-        }
-        return out "\""
-    }'
-
-gn_list() {
-    ICU_GN_PREFIX="${2:-}" awk -v name="$1" "$gn_quote"'
-        BEGIN { print name " = [" }
-        !seen[$0]++ { print "  " quote(ENVIRON["ICU_GN_PREFIX"] $0) "," }
-        END { print "]" }
-    '
-}
+. "$REPO_ROOT/util/autotools_gn.sh"
 
 source_lists() (
     printf '# Sources and installed headers selected by upstream Makefile.in.\n\n'
@@ -83,57 +62,6 @@ source_lists() (
         printf '\n'
     done
 )
-
-# Split quoted compiler flags without evaluating shell substitutions. Inside
-# double quotes, preserve backslashes except before a quote or backslash.
-flag_words() {
-    awk -v prefix="${1:-}" '
-        function fail(message) { print "icu_gn: " message > "/dev/stderr"; exit 1 }
-        function emit() {
-            if (!active) return
-            if (prefix != "" && (index(word, prefix) != 1 || length(word) == length(prefix)))
-                fail("unsupported flag: " word)
-            print substr(word, length(prefix) + 1)
-            word = ""; active = 0
-        }
-        { text = text $0 "\n" }
-        END {
-            for (i = 1; i <= length(text); ++i) {
-                c = substr(text, i, 1)
-                if (quote == "\047") {
-                    if (c == quote) quote = ""
-                    else word = word c
-                } else if (c == "\\") {
-                    if (++i >= length(text)) fail("unterminated flag escape")
-                    c = substr(text, i, 1)
-                    if (quote == "\"" && c != "\\" && c != "\"") word = word "\\"
-                    word = word c; active = 1
-                } else if (quote == "\"") {
-                    if (c == quote) quote = ""
-                    else word = word c
-                } else if (c == "\047" || c == "\"") {
-                    quote = c; active = 1
-                } else if (c ~ /[[:space:]]/) emit()
-                else { word = word c; active = 1 }
-            }
-            if (quote != "") fail("unterminated flag quote")
-            emit()
-        }
-    '
-}
-
-make_value() {
-    awk -v name="ICU_GN_$1=" '
-        index($0, name) == 1 {
-            ++count
-            value = substr($0, length(name) + 1)
-            sub(/^[[:space:]]+/, "", value)
-            sub(/[[:space:]]+$/, "", value)
-            print value
-        }
-        END { if (count != 1) exit 1 }
-    ' "$WORK_DIR/make-values" || fail "missing or duplicate make variable: $1"
-}
 
 write_flags() {
     printf '%s\n' "$3" | flag_words "$2" > "$WORK_DIR/flags"
@@ -247,7 +175,7 @@ configuration() (
         printf 'top_srcdir := %s/icu/source\ntop_builddir := .\ninclude icudefs.mk\n' "$REPO_ROOT"
         for variable in DEFS CPPFLAGS LIBCPPFLAGS THREADSCFLAGS THREADSCXXFLAGS \
                 DEFAULT_LIBS GENCCODE_ASSEMBLY ICUDATA_ENTRY_POINT ICUDATA_PLATFORM_NAME; do
-            printf '$(info ICU_GN_%s=$(%s))\n' "$variable" "$variable"
+            printf '$(info GN_%s=$(%s))\n' "$variable" "$variable"
         done
         printf '.PHONY: icu-gn-variables\nicu-gn-variables: ; @:\n'
     } > "$build/gn-variables.mk"

@@ -1,0 +1,78 @@
+# GNU Inetutils client. Only dependency upgrades run configure and GNU make.
+import("//inetutils/gn/sources.gni")
+
+assert(current_os == "mac" || current_os == "linux",
+       "GNU Inetutils Telnet is enabled only for macOS and Linux.")
+_target = "${current_os}_${current_cpu}"
+_config_dir = "//inetutils/gn/config/$_target"
+import("//inetutils/gn/config/$_target.gni")
+
+config("private") {
+  # Gnulib wraps standard headers with #include_next. Keep its include paths
+  # local to this client and its three private archives.
+  include_dirs = [
+    _config_dir,
+    "lib",
+    inetutils_gnulib_include_dir,
+    "libinetutils",
+    ".",
+  ]
+  cflags_c = [ "-std=gnu17" ]
+}
+
+static_library("gnulib") {
+  visibility = [ ":*" ]
+  sources = inetutils_gnulib_sources
+  defines = inetutils_gnulib_defines
+  configs += [
+    ":private",
+    "//build:no_unused_parameter",
+  ]
+  cflags_c = [
+    "-Wno-sign-compare",
+    "-Wno-missing-field-initializers",
+
+    # openat-die.c passes translated format strings to error().
+    "-Wno-error=format-security",
+  ]
+}
+
+static_library("inetutils_common") {
+  visibility = [ ":*" ]
+  sources = inetutils_libinetutils_sources
+  defines = inetutils_libinetutils_defines
+  configs += [ ":private" ]
+  if (current_os == "mac") {
+    # cleansess.c uses the legacy utmp interfaces.
+    cflags_c = [
+      "-Wno-deprecated-declarations",
+      "-Wno-error=unused-result",
+    ]
+  }
+}
+
+static_library("telnet_support") {
+  visibility = [ ":*" ]
+  sources = inetutils_libtelnet_sources
+  defines = inetutils_libtelnet_defines
+  configs += [ ":private" ]
+}
+
+executable("telnet") {
+  sources = inetutils_telnet_sources
+  defines = inetutils_telnet_defines
+  configs += [
+    ":private",
+    "//build:no_unused_parameter",
+  ]
+  if (current_os == "mac") {
+    # commands.c calls vfork().
+    cflags_c = [ "-Wno-deprecated-declarations" ]
+  }
+  deps = [
+    ":gnulib",
+    ":inetutils_common",
+    ":telnet_support",
+  ]
+  libs = inetutils_system_libs
+}

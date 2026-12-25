@@ -12,6 +12,10 @@ group("default") {
     "//xquic",
   ]
 
+  if (current_os == "mac" || current_os == "linux") {
+    deps += [ "//inetutils:telnet" ]
+  }
+
   # ipsw parses dyld_shared_cache via <mach-o/loader.h>; Darwin-only by
   # construction.
   if (current_os == "mac") {

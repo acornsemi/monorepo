@@ -10,7 +10,7 @@
   apt-get install --no-install-recommends git curl ca-certificates unzip xz-utils
   ```
 
-- Regenerating ICU configuration during an upgrade requires GNU make. On
+- Regenerating ICU or GNU Inetutils configuration requires GNU make. On
   Debian, install it with `apt-get install --no-install-recommends make`.
   On macOS, the Xcode Command Line Tools provide `make`.
 
